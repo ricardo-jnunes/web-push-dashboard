@@ -65,7 +65,7 @@ Sem as chaves VAPID, o servidor gera chaves temporárias e o dashboard mostra um
 ## Testando no Android
 
 1. Abra `https://SEU-DOMINIO/` no Chrome do celular e toque em **Ativar Notificações** → **Permitir**.
-2. No desktop, abra `https://SEU-DOMINIO/admin`. O aparelho aparece em até 5 segundos.
+2. Abra `https://SEU-DOMINIO/admin` e informe o `ADMIN_TOKEN` (na EC2, veja [iac/README.md](iac/README.md#passo-a-passo)). 
 3. Envie uma notificação. Tocar nela abre a URL de destino.
 
 Se não chegar, verifique se as notificações do Chrome estão liberadas nas configurações do Android e se a economia de bateria não está restringindo o Chrome.
