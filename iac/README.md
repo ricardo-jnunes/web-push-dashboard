@@ -3,7 +3,7 @@
 Sobe o web-push-dashboard em uma instância EC2 com HTTPS automático.
 
 ```
-push.demoworkshop.click (Route 53, registro A, TTL 60)
+push.<yourdomain>.com (Route 53, registro A, TTL 60)
         │
 Internet ──443/80──▶ IP público ──▶ EC2 (Amazon Linux 2023)
                                      ├─ Caddy  :443  (Let's Encrypt automático)  ──▶ 127.0.0.1:3000
@@ -19,7 +19,7 @@ Admin/deploy ── SSM Session Manager / Run Command (sem SSH, porta 22 fechada
 | --- | --- |
 | EC2 `t3.micro` | AL2023, IMDSv2 obrigatório, disco gp3 criptografado, VPC/subnet **default** |
 | IP público automático | Sem Elastic IP |
-| Route 53 registro A | `push.demoworkshop.click` → IP da instância, na hosted zone **existente** `demoworkshop.click`. A zone é só lida, e só esse registro é criado |
+| Route 53 registro A | `push.<yourdomain>.com` → IP da instância, na hosted zone **existente** `demoworkshop.click`. A zone é só lida, e só esse registro é criado |
 | Security Group | Entrada só nas portas **80** e **443** |
 | IAM role + instance profile | `AmazonSSMManagedInstanceCore` + leitura de `s3://<bucket>/releases/*` + leitura de `ssm:/web-push-dashboard/*` |
 | S3 bucket | Privado, criptografado, guarda o `releases/latest.tar.gz` |
@@ -63,7 +63,7 @@ aws ssm get-parameter --name /web-push-dashboard/ADMIN_TOKEN --with-decryption \
 region        = "sa-east-1"
 instance_type = "t3.micro"   # t4g.micro + architecture = "arm64" sai mais barato
 hosted_zone_name = "demoworkshop.click" # "" = sem Route 53, usa <ip>.sslip.io
-subdomain        = "push"               # → push.demoworkshop.click
+subdomain        = "push"               # → push.<yourdomain>.com
 acme_email       = ""                   # opcional: contato da conta ACME
 acme_env         = "production"         # ou "staging" (veja abaixo)
 ```
@@ -72,7 +72,7 @@ acme_env         = "production"         # ou "staging" (veja abaixo)
 
 O Caddy emite e renova o certificado sozinho pelo protocolo ACME, **restrito ao Let's Encrypt** (`acme_ca` no Caddyfile, sem fallback para outras autoridades certificadoras).
 
-1. O Caddy sobe e vê que `push.demoworkshop.click` ainda não tem certificado.
+1. O Caddy sobe e vê que `push.<yourdomain>.com` ainda não tem certificado.
 2. O Let's Encrypt valida o domínio pela porta 80 (HTTP-01) ou 443 (TLS-ALPN-01). Para isso, o DNS já precisa apontar para a EC2.
 3. O certificado (90 dias) é salvo em `/var/lib/caddy/.local/share/caddy/` e renovado automaticamente cerca de 30 dias antes de vencer.
 
@@ -96,7 +96,7 @@ Trocar `acme_env` altera o `user_data` e recria a instância. Para ver o andamen
 
 - **Estado em memória:** reiniciar o serviço ou recriar a instância zera a lista de dispositivos. Os aparelhos se reinscrevem quando reabrem a página de opt-in.
 - **Instância única**, sem alta disponibilidade (coerente com o estado em memória).
-- **Sem Elastic IP**, o IP público **muda após stop/start ou recriação** da instância. Um `reboot` simples mantém o IP. A URL `push.demoworkshop.click` continua a mesma, e as inscrições dos aparelhos continuam válidas, mas o registro A fica desatualizado até você rodar `terraform -chdir=iac apply`, que reaponta o DNS (TTL 60s).
+- **Sem Elastic IP**, o IP público **muda após stop/start ou recriação** da instância. Um `reboot` simples mantém o IP. A URL `push.<yourdomain>.com` continua a mesma, e as inscrições dos aparelhos continuam válidas, mas o registro A fica desatualizado até você rodar `terraform -chdir=iac apply`, que reaponta o DNS (TTL 60s).
 - Mudar `user_data` (versões, subdomínio) **recria a instância**. O `apply` atualiza o DNS no mesmo passo, mas a lista em memória zera.
 - Sem `hosted_zone_name`, o fallback é `<ip>.sslip.io`. Nesse caso a URL muda junto com o IP, e os aparelhos precisam se inscrever de novo.
 - O state do Terraform é local. Para uso em equipe, habilite o backend S3 em `versions.tf`.
