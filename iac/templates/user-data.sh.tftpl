@@ -1,0 +1,199 @@
+#!/bin/bash
+# Bootstrap da instância (Amazon Linux 2023). Renderizado pelo Terraform (templatefile):
+#   no template, chaves de variáveis do bash são escapadas com $$ (o Terraform interpola o restante)
+set -euxo pipefail
+exec > >(tee -a /var/log/web-push-bootstrap.log) 2>&1
+
+# ---------- swap (instâncias micro têm pouca RAM para o npm) ----------
+if [ ! -f /swapfile ]; then
+  dd if=/dev/zero of=/swapfile bs=1M count=1024
+  chmod 600 /swapfile && mkswap /swapfile && swapon /swapfile
+  echo '/swapfile none swap sw 0 0' >> /etc/fstab
+fi
+
+dnf install -y tar xz
+
+# ---------- Node.js (binário oficial, checksum verificado) ----------
+NODE_DIST="node-v${node_version}-linux-${node_arch}"
+cd /tmp
+curl -fsSLO "https://nodejs.org/dist/v${node_version}/$NODE_DIST.tar.xz"
+curl -fsSL "https://nodejs.org/dist/v${node_version}/SHASUMS256.txt" | grep " $NODE_DIST.tar.xz\$" | sha256sum -c -
+rm -rf /opt/node && mkdir -p /opt/node
+tar -xJf "$NODE_DIST.tar.xz" -C /opt/node --strip-components=1
+ln -sf /opt/node/bin/node /usr/local/bin/node
+ln -sf /opt/node/bin/npm /usr/local/bin/npm
+
+# ---------- Caddy (proxy reverso + HTTPS automático Let's Encrypt) ----------
+CADDY_TGZ="caddy_${caddy_version}_linux_${caddy_arch}.tar.gz"
+curl -fsSLO "https://github.com/caddyserver/caddy/releases/download/v${caddy_version}/$CADDY_TGZ"
+curl -fsSL "https://github.com/caddyserver/caddy/releases/download/v${caddy_version}/caddy_${caddy_version}_checksums.txt" \
+  | grep " $CADDY_TGZ\$" | sha512sum -c -
+tar -xzf "$CADDY_TGZ" -C /usr/local/bin caddy
+chmod 755 /usr/local/bin/caddy
+
+id caddy >/dev/null 2>&1 || useradd --system --home-dir /var/lib/caddy --create-home --shell /sbin/nologin caddy
+mkdir -p /etc/caddy
+
+# Gera o Caddyfile a cada start do Caddy. Sem domínio próprio, usa o IP público ATUAL
+# (sem Elastic IP ele muda após stop/start) no formato <ip-com-hifens>.sslip.io.
+cat > /usr/local/bin/render-caddyfile.sh <<'EOF'
+#!/bin/bash
+set -euo pipefail
+HOST_NAME="${domain_name}"
+if [ -z "$HOST_NAME" ]; then
+  TOKEN=$(curl -fsS -X PUT http://169.254.169.254/latest/api/token -H "X-aws-ec2-metadata-token-ttl-seconds: 60")
+  IP=$(curl -fsS -H "X-aws-ec2-metadata-token: $TOKEN" http://169.254.169.254/latest/meta-data/public-ipv4)
+  HOST_NAME="$${IP//./-}.sslip.io"
+fi
+cat > /etc/caddy/Caddyfile <<CADDY
+{
+	# Somente Let's Encrypt (desabilita o fallback padrão do Caddy para ZeroSSL)
+	acme_ca ${acme_ca}
+%{ if acme_email != "" ~}
+	email ${acme_email}
+%{ endif ~}
+}
+
+$HOST_NAME {
+	encode zstd gzip
+
+	header {
+		# Força HTTPS no navegador por 1 ano (o Caddy já redireciona HTTP para HTTPS)
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		# Anti-clickjacking: o /admin não pode ser embutido em iframe de outro site
+		X-Frame-Options "DENY"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=(), usb=()"
+		# O build do Vite não tem script/estilo inline: tudo vem da própria origem
+		Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
+		-Server
+	}
+
+	reverse_proxy 127.0.0.1:3000
+}
+CADDY
+echo "$HOST_NAME" > /etc/caddy/hostname
+echo "Caddy configurado para https://$HOST_NAME/"
+EOF
+chmod 755 /usr/local/bin/render-caddyfile.sh
+
+cat > /etc/systemd/system/caddy.service <<'EOF'
+[Unit]
+Description=Caddy
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=caddy
+Group=caddy
+Environment=HOME=/var/lib/caddy
+# "+" = roda como root, fora do sandbox, para poder escrever /etc/caddy/Caddyfile
+ExecStartPre=+/usr/local/bin/render-caddyfile.sh
+ExecStart=/usr/local/bin/caddy run --environ --config /etc/caddy/Caddyfile
+ExecReload=/usr/local/bin/caddy reload --config /etc/caddy/Caddyfile --force
+Restart=on-failure
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+NoNewPrivileges=true
+ProtectSystem=full
+PrivateTmp=true
+LimitNOFILE=1048576
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+# ---------- Aplicação ----------
+id webpush >/dev/null 2>&1 || useradd --system --home-dir /opt/web-push --shell /sbin/nologin webpush
+mkdir -p /opt/web-push/releases /opt/web-push/bin /etc/web-push
+chmod 700 /etc/web-push
+
+cat > /etc/systemd/system/web-push.service <<'EOF'
+[Unit]
+Description=web-push-dashboard (Node)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=webpush
+Group=webpush
+WorkingDirectory=/opt/web-push/current
+EnvironmentFile=/etc/web-push/env
+ExecStart=/opt/node/bin/node server/index.js
+Restart=always
+RestartSec=3
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+# Script de atualização: baixa o pacote do S3, instala deps, lê segredos do SSM e reinicia.
+# Usado no boot e a cada deploy (bash iac/scripts/deploy.sh via SSM Run Command).
+cat > /opt/web-push/bin/update.sh <<'EOF'
+#!/bin/bash
+set -euo pipefail
+export PATH=/opt/node/bin:$PATH
+REGION="${region}"
+SRC="s3://${bucket}/${artifact_key}"
+PREFIX="${ssm_prefix}"
+APP=/opt/web-push
+
+if [ "$${1:-}" = "--if-exists" ] && ! aws s3 ls "$SRC" --region "$REGION" >/dev/null 2>&1; then
+  echo "Nenhum pacote publicado em $SRC ainda. Rode bash iac/scripts/deploy.sh."
+  exit 0
+fi
+
+REL="$APP/releases/$(date +%Y%m%d%H%M%S)"
+mkdir -p "$REL"
+aws s3 cp "$SRC" /tmp/release.tar.gz --region "$REGION" --only-show-errors
+tar -xzf /tmp/release.tar.gz -C "$REL"
+rm -f /tmp/release.tar.gz
+(cd "$REL" && npm ci --omit=dev --no-audit --no-fund --loglevel=error)
+chown -R root:webpush "$REL" && chmod -R g+rX,o-rwx "$REL"
+
+# Variáveis de ambiente: fixas + segredos do Parameter Store (nunca impressos no log).
+umask 077
+TMP_ENV=$(mktemp)
+{
+  echo "NODE_ENV=production"
+  echo "PORT=3000"
+  echo "HOST=127.0.0.1"
+  aws ssm get-parameters-by-path --path "$PREFIX/" --with-decryption --region "$REGION" \
+    --query 'Parameters[].[Name,Value]' --output text \
+    | while IFS=$'\t' read -r name value; do echo "$${name##*/}=$value"; done
+} > "$TMP_ENV"
+
+# Sem ADMIN_TOKEN o servidor se recusa a subir em produção. Aborta ANTES de trocar a release,
+# para que a versão anterior (se houver) continue no ar.
+if ! grep -q "^ADMIN_TOKEN=." "$TMP_ENV"; then
+  rm -f "$TMP_ENV"; rm -rf "$REL"
+  echo "ERRO: ADMIN_TOKEN ausente em $PREFIX/. Rode bash iac/scripts/init-secrets.sh e repita o deploy." >&2
+  exit 1
+fi
+for k in VAPID_PUBLIC_KEY VAPID_PRIVATE_KEY; do
+  grep -q "^$k=" "$TMP_ENV" || echo "AVISO: $k ausente em $PREFIX/ (rode bash iac/scripts/init-secrets.sh)"
+done
+mv "$TMP_ENV" /etc/web-push/env
+
+ln -sfn "$REL" "$APP/current"
+systemctl restart web-push
+# mantém as 3 últimas releases
+ls -1dt "$APP"/releases/* | tail -n +4 | xargs -r rm -rf
+sleep 2
+systemctl is-active web-push
+echo "Release ativa: $REL"
+[ -f /etc/caddy/hostname ] && echo "URL atual: https://$(cat /etc/caddy/hostname)/"
+EOF
+chmod 750 /opt/web-push/bin/update.sh
+
+systemctl daemon-reload
+systemctl enable --now caddy
+systemctl enable web-push
+
+/opt/web-push/bin/update.sh --if-exists
+echo "Bootstrap concluído."

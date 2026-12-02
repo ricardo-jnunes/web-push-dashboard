@@ -1,0 +1,12 @@
+# Normaliza texto no repositório; o checkout segue a config local (core.autocrlf).
+* text=auto
+
+# Executados no Linux (EC2 / user-data) ou no Git Bash: precisam SEMPRE de LF,
+# mesmo em clones Windows com core.autocrlf=true (CRLF quebra o bash: "$'\r': command not found").
+*.sh     text eol=lf
+*.tftpl  text eol=lf
+*.tf     text eol=lf
+*.hcl    text eol=lf
+
+# Binários
+*.png    binary
