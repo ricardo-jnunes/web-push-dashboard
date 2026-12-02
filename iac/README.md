@@ -19,7 +19,7 @@ Admin/deploy ── SSM Session Manager / Run Command (sem SSH, porta 22 fechada
 | --- | --- |
 | EC2 `t3.micro` | AL2023, IMDSv2 obrigatório, disco gp3 criptografado, VPC/subnet **default** |
 | IP público automático | Sem Elastic IP |
-| Route 53 registro A | `push.<yourdomain>.com` → IP da instância, na hosted zone **existente** `demoworkshop.click`. A zone é só lida, e só esse registro é criado |
+| Route 53 registro A | `push.<yourdomain>.com` → IP da instância, na hosted zone **existente** `yourdomain.com`. A zone é só lida, e só esse registro é criado |
 | Security Group | Entrada só nas portas **80** e **443** |
 | IAM role + instance profile | `AmazonSSMManagedInstanceCore` + leitura de `s3://<bucket>/releases/*` + leitura de `ssm:/web-push-dashboard/*` |
 | S3 bucket | Privado, criptografado, guarda o `releases/latest.tar.gz` |
@@ -34,6 +34,8 @@ Os segredos (chaves VAPID e `ADMIN_TOKEN`) **não** passam pelo Terraform e não
 ## Passo a passo
 
 Rode a partir da raiz do repositório, no Git Bash:
+
+**1. Configuração, infraestrutura e deploy**
 
 ```bash
 # 1. Infraestrutura
@@ -57,12 +59,25 @@ aws ssm get-parameter --name /web-push-dashboard/ADMIN_TOKEN --with-decryption \
 
 > O Caddy pede o certificado assim que o DNS resolve. Logo depois do primeiro `apply`, pode levar de 1 a 2 minutos até o HTTPS responder.
 
+**2. Token do dashboard:**
+Conecte na máquina e capture o token necessário para usar o painel administrativo (/admin)
+```bash
+sudo grep ADMIN_TOKEN /etc/web-push/env
+```
+
+**3. Acessar o dashboard (`/admin`):**
+
+1. Abra `https://push.yourdomain.com/admin`. Aparece o campo **"Token de administrador"**.
+2. Cole o token e clique em **Entrar**. O token fica salvo só naquele navegador.
+3. O painel **"Dispositivos inscritos"** lista os aparelhos, atualizado a cada 5 segundos. Não existe uma página separada para a lista.
+4. Copie o valor depois de `ADMIN_TOKEN=`. Trate-o como senha: não cole em chat, e-mail ou ticket. Quem tiver o token dispara notificações para todos os inscritos.
+
 ## Variáveis principais (`iac/terraform.tfvars`)
 
 ```hcl
 region        = "sa-east-1"
 instance_type = "t3.micro"   # t4g.micro + architecture = "arm64" sai mais barato
-hosted_zone_name = "demoworkshop.click" # "" = sem Route 53, usa <ip>.sslip.io
+hosted_zone_name = "demoworkshop.com" # "" = sem Route 53, usa <ip>.sslip.io
 subdomain        = "push"               # → push.<yourdomain>.com
 acme_email       = ""                   # opcional: contato da conta ACME
 acme_env         = "production"         # ou "staging" (veja abaixo)
